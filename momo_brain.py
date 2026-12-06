@@ -1,7 +1,6 @@
 """
 momo_brain.py - Momo's brain and voice.
 """
-
 import asyncio
 import atexit
 import ctypes
@@ -17,6 +16,7 @@ import threading
 import time
 import requests
 import paho.mqtt.client as mqtt
+
 import momo_music as music
 
 try:
@@ -33,8 +33,8 @@ TOPIC_HUD = "momo-robot-x7k2q9/hud"
 MODELS = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"]
 SMART_MODELS = ["gemini-pro-latest", "gemini-flash-latest", "gemini-3-flash-preview"]
 API_KEY = os.environ.get("GEMINI_API_KEY")
-VOICE_ENABLED = True
 
+VOICE_ENABLED = True
 VOICE = "en-US-AnaNeural"
 PITCH = "+15Hz"
 RATE = "-8%"
@@ -50,10 +50,12 @@ def clean_audio_folder():
 clean_audio_folder()
 atexit.register(clean_audio_folder)
 
+FIRST_CLIP_MIN = 14
+LATER_CLIP_MIN = 150
 MOODS = ["happy", "surprised", "wink", "love", "sad", "angry", "dead", "think"]
 
 SYSTEM = """You are Momo, a small, cute dumpling-shaped robot who lives on a desk and is a friend to the people around you.
-You are playful, warm and a little cheeky. You can answer any question, tell jokes, play games and chat about anything.
+You are playful, warm and a little cheeky. You can answer any question, tell jokes, play games (riddles, 20 questions, quizzes, word games) and chat about anything.
 
 People talk quickly and make mistakes. Always guess what they meant and answer normally. Never mention or correct their spelling.
 
@@ -86,7 +88,6 @@ current_session = None
 history = []
 http = requests.Session()
 
-# --- MQTT ---
 mqtt_ok = threading.Event()
 face_online = threading.Event()
 
@@ -151,7 +152,6 @@ def is_busy():
     s = current_session
     return s is not None and s.thread.is_alive()
 
-# --- TTS ---
 winmm = ctypes.windll.winmm
 
 def play_mp3(path):
@@ -181,8 +181,8 @@ async def _tts(text, path):
 
 def speakable_math(t):
     t = (t.replace("√", " square root of ").replace("π", " pi ").replace("×", " times ")
-          .replace("÷", " divided by ").replace("≤", " less than or equal to ")
-          .replace("≥", " greater than or equal to ").replace("≠", " not equal to "))
+          .replace("÷", " divided by ").replace("≤", " is less than or equal to ")
+          .replace("≥", " is greater than or equal to ").replace("≠", " is not equal to "))
     t = re.sub(r"sqrt\s*\(", " square root of (", t, flags=re.I)
     t = re.sub(r"\^\s*2\b", " squared", t)
     t = re.sub(r"\^\s*3\b", " cubed", t)
@@ -208,7 +208,9 @@ def remove_file(path):
             try:
                 os.remove(path)
                 return
-            except (FileNotFoundError, OSError):
+            except FileNotFoundError:
+                return
+            except OSError:
                 time.sleep(0.2)
     threading.Thread(target=_remove, daemon=True).start()
 
@@ -296,7 +298,6 @@ def shutdown():
     music.shutdown()
     link.loop_stop()
 
-# --- AI ---
 def stream_url(model):
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
 
