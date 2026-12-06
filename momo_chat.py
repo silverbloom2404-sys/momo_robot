@@ -4,6 +4,7 @@ momo_chat.py - Chat with Momo by TYPING.
 import re
 import sys
 import threading
+import time
 
 import momo_brain
 import momo_music
@@ -20,9 +21,7 @@ class FakeLife:
 life = FakeLife()
 
 WAKE_RE = re.compile(r"^\s*(?:(?:hey|hi|hello|ok|okay)\s+)?(?:momo|mo mo|mumu)\b[\s,.!?:\-]*", re.I)
-
-# SUPER AGGRESSIVE REGEX
-PLAY_RE = re.compile(r"(?:play|put on|start playing|i want to hear|i wanna hear|i want to listen to|i wanna listen to)\s+(?:me\s+)?(?:the\s+)?(?:song\s+)?(.+?)\s*[.!?]*$", re.I)
+PLAY_RE = re.compile(r"^\s*(?:(?:please|pls|momo|hey)\s+)*(?:play|put on)\s+(?:the\s+)?(?:song\s+)?(.+?)\s*[.!?]*\s*$", re.I)
 STOP_MUSIC_RE = re.compile(r"\b(?:stop|turn off|end|switch off)\b.*\b(?:music|song|playing)\b", re.I)
 
 def strip_wake(text):
@@ -35,31 +34,43 @@ def say(text, mood="happy", wait=False):
     momo_brain.speak(text, wait=wait)
 
 def play_job(query):
-    print(f"  [MUSIC] Searching YouTube for: '{query}'...")
     try:
         path, title = momo_music.find_song(query)
         momo_music.player.play(path, title)
         print(f"  [MUSIC] Now playing: {title}")
+        
+        momo_brain.publish(momo_brain.TOPIC_HUD, f"music|{title}", retain=True)
+        
+        threading.Thread(target=watch_song_end, daemon=True).start()
+        
         say("Here it comes!", "love")
     except Exception as e:
         print("  [MUSIC ERROR]:", e)
         say("Sorry, I couldn't get that song right now.", "sad")
 
-def try_music_command(text):
-    print(f"  [MUSIC DEBUG] Testing music command against: '{text}'")
+def watch_song_end():
+    time.sleep(2)
+    while momo_music.player.is_active():
+        time.sleep(1)
     
+    print("  [MUSIC] Song ended naturally.")
+    momo_brain.publish(momo_brain.TOPIC_HUD, "off", retain=True)
+    time.sleep(1)
+    say("That was a nice song! What should we play next?", "happy")
+
+def try_music_command(text):
     p = momo_music.player
     if STOP_MUSIC_RE.search(text):
         if p.is_active():
             p.stop()
+            momo_brain.publish(momo_brain.TOPIC_HUD, "off", retain=True)
             say("Okay, music off.", "happy")
         else:
             say("Nothing is playing right now.", "surprised")
         return True
-    m = PLAY_RE.search(text)
+    m = PLAY_RE.match(text)
     if m:
         q = m.group(1).strip()
-        print(f"  [MUSIC DEBUG] CAUGHT! Query: '{q}'")
         say("Okay, let me find that!", "happy")
         threading.Thread(target=play_job, args=(q,), daemon=True).start()
         return True
