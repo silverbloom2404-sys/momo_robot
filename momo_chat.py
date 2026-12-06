@@ -20,7 +20,9 @@ class FakeLife:
 life = FakeLife()
 
 WAKE_RE = re.compile(r"^\s*(?:(?:hey|hi|hello|ok|okay)\s+)?(?:momo|mo mo|mumu)\b[\s,.!?:\-]*", re.I)
-PLAY_RE = re.compile(r"^\s*(?:(?:please|pls|momo|hey)\s+)*(?:play|put on)\s+(.+?)\s*[.!?]*\s*$", re.I)
+
+# SUPER AGGRESSIVE REGEX
+PLAY_RE = re.compile(r"(?:play|put on|start playing|i want to hear|i wanna hear|i want to listen to|i wanna listen to)\s+(?:me\s+)?(?:the\s+)?(?:song\s+)?(.+?)\s*[.!?]*$", re.I)
 STOP_MUSIC_RE = re.compile(r"\b(?:stop|turn off|end|switch off)\b.*\b(?:music|song|playing)\b", re.I)
 
 def strip_wake(text):
@@ -33,16 +35,19 @@ def say(text, mood="happy", wait=False):
     momo_brain.speak(text, wait=wait)
 
 def play_job(query):
+    print(f"  [MUSIC] Searching YouTube for: '{query}'...")
     try:
         path, title = momo_music.find_song(query)
         momo_music.player.play(path, title)
-        print(f"  now playing: {title}")
+        print(f"  [MUSIC] Now playing: {title}")
         say("Here it comes!", "love")
     except Exception as e:
-        print("  music problem:", e)
+        print("  [MUSIC ERROR]:", e)
         say("Sorry, I couldn't get that song right now.", "sad")
 
 def try_music_command(text):
+    print(f"  [MUSIC DEBUG] Testing music command against: '{text}'")
+    
     p = momo_music.player
     if STOP_MUSIC_RE.search(text):
         if p.is_active():
@@ -51,9 +56,10 @@ def try_music_command(text):
         else:
             say("Nothing is playing right now.", "surprised")
         return True
-    m = PLAY_RE.match(text)
+    m = PLAY_RE.search(text)
     if m:
         q = m.group(1).strip()
+        print(f"  [MUSIC DEBUG] CAUGHT! Query: '{q}'")
         say("Okay, let me find that!", "happy")
         threading.Thread(target=play_job, args=(q,), daemon=True).start()
         return True
@@ -61,8 +67,7 @@ def try_music_command(text):
 
 def main():
     if not API_KEY:
-        sys.exit("No GEMINI_API_KEY found. Set it in Windows, then open a new Command Prompt.")
-    
+        sys.exit("No GEMINI_API_KEY found.")
     warm_up()
     print("Checking the face connection...")
     check_face()
@@ -77,34 +82,28 @@ def main():
                 text = input("You: ").strip()
             except EOFError:
                 break
-            if not text:
-                continue
+            if not text: continue
                 
             low = text.lower().strip(" .!?,")
-            if low in ("quit", "exit", "bye"):
-                break
+            if low in ("quit", "exit", "bye"): break
             if low in ("stop", "shh", "quiet", "enough"):
-                stop_speaking()
-                continue
+                stop_speaking(); continue
             if low.startswith("/mood"):
                 parts = low.split()
                 if len(parts) == 2 and parts[1] in MOODS:
-                    set_mood(parts[1])
-                    print(f"  (sent mood '{parts[1]}' to the face)")
-                else:
-                    print("  Use: /mood " + " | ".join(MOODS))
+                    set_mood(parts[1]); print(f"  (sent mood '{parts[1]}')")
                 continue
                 
             life.activity()
             clean = strip_wake(text)
-            if life.try_command(clean): continue
+            
             if try_music_command(clean): continue
+            if life.try_command(clean): continue
                 
             try:
                 ask_and_speak(clean, wait=False, context=life.context())
             except Exception as e:
                 print("Brain error:", e)
-                say("Sorry, something went wrong.", "sad")
     finally:
         life.shutdown()
         momo_music.player.stop()
@@ -113,7 +112,5 @@ def main():
         print("\nBye!")
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        pass
+    try: main()
+    except KeyboardInterrupt: pass
