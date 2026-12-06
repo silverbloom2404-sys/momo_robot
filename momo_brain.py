@@ -16,7 +16,6 @@ import threading
 import time
 import requests
 import paho.mqtt.client as mqtt
-
 import momo_music as music
 
 try:
@@ -30,8 +29,8 @@ TOPIC_SPEAKING = "momo-robot-x7k2q9/speaking"
 TOPIC_STATUS = "momo-robot-x7k2q9/status"
 TOPIC_HUD = "momo-robot-x7k2q9/hud"
 
-MODELS = ["gemini-3.1-flash-lite", "gemini-flash-latest", "gemini-3-flash-preview"]
-SMART_MODELS = ["gemini-pro-latest", "gemini-flash-latest", "gemini-3-flash-preview"]
+MODELS = ["gemini-3.5-flash-lite"]
+SMART_MODELS = ["gemini-3.5-flash-lite"]
 API_KEY = os.environ.get("GEMINI_API_KEY")
 
 VOICE_ENABLED = True
@@ -128,10 +127,10 @@ def check_face(wait_s=8):
     while time.time() < t_end and not (mqtt_ok.is_set() and face_online.is_set()):
         time.sleep(0.2)
     if not mqtt_ok.is_set():
-        print(f"  [face] Python could NOT reach {BROKER}:1883. Check internet.")
+        print(f"  [face] Python could NOT reach {BROKER}:1883.")
         return False
     if not face_online.is_set():
-        print("  [face] Python is connected, but the ESP32 has NOT reported in.")
+        print("  [face] Python connected, but ESP32 not reported in.")
         return False
     print("  [face] Face is connected!")
     return True
@@ -181,8 +180,8 @@ async def _tts(text, path):
 
 def speakable_math(t):
     t = (t.replace("√", " square root of ").replace("π", " pi ").replace("×", " times ")
-          .replace("÷", " divided by ").replace("≤", " is less than or equal to ")
-          .replace("≥", " is greater than or equal to ").replace("≠", " is not equal to "))
+          .replace("÷", " divided by ").replace("≤", " less than or equal to ")
+          .replace("≥", " greater than or equal to ").replace("≠", " not equal to "))
     t = re.sub(r"sqrt\s*\(", " square root of (", t, flags=re.I)
     t = re.sub(r"\^\s*2\b", " squared", t)
     t = re.sub(r"\^\s*3\b", " cubed", t)
@@ -301,32 +300,66 @@ def shutdown():
 def stream_url(model):
     return f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
 
+_last_api_call = 0.0
+_api_lock = threading.Lock()
+
 def stream_ai(contents, system_text, smart=False, use_thinking_setting=True):
+    """Streams the AI answer, retrying on 429 with backoff and falling back across models."""
+    global _last_api_call
     gen = {"maxOutputTokens": 8000 if smart else 2500}
     if not smart: gen["temperature"] = 0.9
     if use_thinking_setting:
         gen["thinkingConfig"] = {"thinkingLevel": "high" if smart else "minimal"}
-    body = {"system_instruction": {"parts": [{"text": system_text}]}, "contents": contents, "generationConfig": gen}
+    body = {"system_instruction": {"parts": [{"text": system_text}]},
+            "contents": contents, "generationConfig": gen}
     timeout = (10, 150) if smart else 45
+
+    models = SMART_MODELS if smart else MODELS
     last_error = None
-    for attempt in range(2):
-        for model in (SMART_MODELS if smart else MODELS):
+
+    for attempt in range(6):
+        for model in models:
+            with _api_lock:
+                gap = time.time() - _last_api_call
+                if gap < 1.5:
+                    time.sleep(1.5 - gap)
+                _last_api_call = time.time()
+
             try:
-                r = http.post(stream_url(model), json=body, stream=True, headers={"x-goog-api-key": API_KEY}, timeout=timeout)
+                r = http.post(stream_url(model), json=body, stream=True,
+                              headers={"x-goog-api-key": API_KEY}, timeout=timeout)
             except requests.RequestException as e:
                 last_error = e
+                print(f"  (network error on {model}: {e})")
                 continue
+
+            # ---- 429: rate limited ----
+            if r.status_code == 429:
+                r.close()
+                wait = min(2 ** attempt, 30)
+                print(f"  (RATE LIMIT on {model}. Waiting {wait}s...)")
+                time.sleep(wait)
+                last_error = f"429 on {model}"
+                break   # retry the whole model list after waiting
+
+            # ---- 400: model doesn't support thinking; retry without it ----
             if r.status_code == 400 and use_thinking_setting:
                 r.close()
                 yield from stream_ai(contents, system_text, smart=smart, use_thinking_setting=False)
                 return
-            if r.status_code in (403, 404, 429, 500, 503):
-                last_error = f"{r.status_code} from {model}"
+
+            # ---- other errors: try the next model ----
+            if r.status_code in (403, 404, 500, 503):
+                last_error = f"{r.status_code} on {model}"
+                print(f"  ({r.status_code} on {model}, trying next model)")
                 r.close()
                 continue
+
+            # ---- success ----
             try:
                 r.raise_for_status()
                 r.encoding = "utf-8"
+                print(f"  (using {model})")
                 for line in r.iter_lines(decode_unicode=True):
                     if not line or not line.startswith("data:"): continue
                     try:
@@ -338,8 +371,9 @@ def stream_ai(contents, system_text, smart=False, use_thinking_setting=True):
             finally:
                 r.close()
             return
-        time.sleep(1)
-    raise Exception(f"All models busy ({last_error}). Try again in a minute.")
+        time.sleep(2)
+
+    raise Exception(f"All models rate-limited ({last_error})")
 
 def length_hint(user_text):
     if re.search(r"\b(long|story|poem|elaborate|detail)\b", user_text, re.I): return "\n\n(Momo: the user wants a LONG answer. At least 200 words.)"
@@ -437,3 +471,5 @@ def warm_up():
     try:
         http.get("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", headers={"x-goog-api-key": API_KEY}, timeout=10)
     except requests.RequestException: pass
+
+    
