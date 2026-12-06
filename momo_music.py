@@ -1,5 +1,5 @@
 """
-momo_music.py - Momo plays music, like a smart speaker. (Windows only for now.)
+momo_music.py - Momo plays music (Windows only).
 """
 import atexit
 import ctypes
