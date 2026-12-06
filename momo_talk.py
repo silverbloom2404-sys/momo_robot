@@ -24,7 +24,6 @@ parser.add_argument("--wake", action="store_true")
 parser.add_argument("--mic", type=int, default=None)
 parser.add_argument("--list-mics", action="store_true")
 parser.add_argument("--no-voice", action="store_true")
-parser.add_argument("--no-camera", action="store_true") # Kept just so it doesn't crash if you type it
 ARGS, _ = parser.parse_known_args()
 
 if ARGS.list_mics:
@@ -57,6 +56,10 @@ AWAKE_WINDOW_S = 12
 WAKE_ANY = re.compile(r"\b(?:momo|mo mo|mumu|mommo)\b", re.I)
 STOP_RE = re.compile(r"^(?:(?:ok(?:ay)?|hey|please|momo)[\s,]+)*(?:stop|stop it|stop talking|shh+|shush|quiet|be quiet|enough|that'?s enough|wait|hold on|never ?mind)(?:[\s,]+(?:please|momo|now))*\W*$", re.I)
 TAIL_NAME_RE = re.compile(r"[\s,.!?\-]*\b(?:momo|mo mo|mumu|mommo)\b[\s.!?]*$", re.I)
+
+# THE AGGRESSIVE REGEX DIRECTLY HERE
+PLAY_RE = re.compile(r"(?:play|put on|start playing|i want to hear|i wanna hear|i want to listen to|i wanna listen to)\s+(?:me\s+)?(?:the\s+)?(?:song\s+)?(.+?)\s*[.!?]*$", re.I)
+STOP_MUSIC_RE = re.compile(r"\b(?:stop|turn off|end|switch off)\b.*\b(?:music|song|playing)\b", re.I)
 
 listener = None
 awake_until = 0.0
@@ -233,6 +236,38 @@ class Listener:
                 spec.commit(now - silence * fs)
             spec = None; preroll.clear(); audio, levels = [], []; in_speech, voiced_run, silence = False, 0, 0
 
+# --- LOCAL MUSIC HANDLER ---
+def handle_music(text):
+    print(f"  [MUSIC DEBUG] Testing music command against: '{text}'")
+    p = momo_music.player
+    if STOP_MUSIC_RE.search(text):
+        if p.is_active():
+            p.stop()
+            chat.say("Okay, music off.", "happy")
+        else:
+            chat.say("Nothing is playing right now.", "surprised")
+        return True
+    m = PLAY_RE.search(text)
+    if m:
+        q = m.group(1).strip()
+        print(f"  [MUSIC DEBUG] CAUGHT! Query: '{q}'")
+        chat.say("Okay, let me find that!", "happy")
+        
+        def play_job(query):
+            try:
+                path, title = momo_music.find_song(query)
+                momo_music.player.play(path, title)
+                print(f"  [MUSIC] Now playing: {title}")
+                chat.say("Here it comes!", "love")
+            except Exception as e:
+                print("  [MUSIC ERROR]:", e)
+                chat.say("Sorry, I couldn't get that song right now.", "sad")
+                
+        threading.Thread(target=play_job, args=(q,), daemon=True).start()
+        return True
+    return False
+# ---------------------------
+
 def music_playing():
     p = momo_music.player
     return p.is_active() and not p.paused
@@ -265,9 +300,8 @@ def process(text, typed):
         momo_brain.stop_speaking(); return True
 
     now = time.time()
-    in_intro = chat.life.asleep if hasattr(chat.life, 'asleep') else False
     woke = bool(WAKE_ANY.search(text))
-    if not typed and not in_intro:
+    if not typed:
         if music_playing(): need, window_open = True, False
         elif ARGS.wake: need, window_open = True, now < awake_until
         else: need, window_open = False, True
@@ -281,9 +315,14 @@ def process(text, typed):
     awake_until = now + AWAKE_WINDOW_S
 
     clean = strip_name(text)
+    print(f"  [DEBUG] Sending to music check: '{clean}'")
+    
+    # DIRECTLY CALLING THE LOCAL MUSIC HANDLER
+    if handle_music(clean): return True
+    
     chat.life.activity()
     if chat.life.try_command(clean): return True
-    if chat.try_music_command(clean): return True
+    
     try:
         momo_brain.ask_and_speak(clean, wait=False, context=chat.life.context())
     except Exception as e:
