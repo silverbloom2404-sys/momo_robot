@@ -1,5 +1,5 @@
 """
-momo_music.py - Momo plays music.
+momo_music.py - Momo plays music, like a smart speaker. (Windows only for now.)
 """
 import atexit
 import ctypes
@@ -74,8 +74,11 @@ class MusicPlayer:
             if op == "play":
                 _mci(f"close {ALIAS}")
                 if _mci(f'open "{cmd[1]}" type mpegvideo alias {ALIAS}') != 0:
-                    self.playing = False; continue
-                self._apply_volume(); _mci(f"play {ALIAS}")
+                    print("  (music: Windows could not open that file)")
+                    self.playing = False
+                    continue
+                self._apply_volume()
+                _mci(f"play {ALIAS}")
                 self.playing, self.paused = True, False
             elif op == "pause":
                 _mci(f"pause {ALIAS}"); self.paused = True
@@ -101,22 +104,44 @@ def clean_downloads():
 clean_downloads()
 atexit.register(clean_downloads)
 
-def find_song(query):
+def _words(s):
+    return [w for w in re.findall(r"[a-z0-9]+", s.lower()) if w not in {"the", "a", "an", "by", "song", "music"}]
+
+def find_local(query):
+    want = _words(query)
+    if not want: return None
+    best, best_score = None, 0
+    for f in glob.glob(os.path.join(LOCAL_DIR, "*")):
+        if not f.lower().endswith((".mp3", ".wav", ".wma", ".m4a")): continue
+        name = _words(os.path.splitext(os.path.basename(f))[0])
+        score = sum(1 for w in want if w in name)
+        if score > best_score and score >= max(1, len(want) // 2):
+            best, best_score = f, score
+    return best
+
+def find_online(query):
     try:
         import yt_dlp
+    except ImportError:
+        raise RuntimeError("online songs need: pip install yt-dlp imageio-ffmpeg")
+    ffmpeg = None
+    try:
         import imageio_ffmpeg
         ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    except ImportError:
-        raise RuntimeError("Please run: pip install yt-dlp imageio-ffmpeg")
+    except Exception: pass
 
     clean_downloads()
     opts = {
         "outtmpl": os.path.join(MUSIC_DIR, "%(id)s.%(ext)s"),
         "noplaylist": True, "quiet": True, "no_warnings": True,
         "socket_timeout": 20, "retries": 2, "max_filesize": MAX_FILE_MB * 1024 * 1024,
-        "format": "bestaudio/best", "ffmpeg_location": ffmpeg,
-        "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "128"}]
     }
+    if ffmpeg:
+        opts["format"] = "bestaudio/best"
+        opts["ffmpeg_location"] = ffmpeg
+        opts["postprocessors"] = [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "128"}]
+    else:
+        opts["format"] = "bestaudio[ext=m4a]/bestaudio"
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"ytsearch1:{query}", download=True)
     entries = (info or {}).get("entries") or ([info] if info else [])
@@ -126,3 +151,8 @@ def find_song(query):
     files = [f for f in files if not f.endswith((".part", ".ytdl"))]
     if not files: raise RuntimeError("download failed")
     return files[0], e.get("title", query)
+
+def find_song(query):
+    local = find_local(query)
+    if local: return local, os.path.splitext(os.path.basename(local))[0]
+    return find_online(query)
