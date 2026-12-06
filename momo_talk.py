@@ -57,13 +57,6 @@ WAKE_ANY = re.compile(r"\b(?:momo|mo mo|mumu|mommo)\b", re.I)
 STOP_RE = re.compile(r"^(?:(?:ok(?:ay)?|hey|please|momo)[\s,]+)*(?:stop|stop it|stop talking|shh+|shush|quiet|be quiet|enough|that'?s enough|wait|hold on|never ?mind)(?:[\s,]+(?:please|momo|now))*\W*$", re.I)
 TAIL_NAME_RE = re.compile(r"[\s,.!?\-]*\b(?:momo|mo mo|mumu|mommo)\b[\s.!?]*$", re.I)
 
-PLAY_RE = re.compile(r"(?:play|put on|start playing|i want to hear|i wanna hear|i want to listen to|i wanna listen to)\s+(?:me\s+)?(?:the\s+)?(?:song\s+)?(.+?)\s*[.!?]*$", re.I)
-STOP_MUSIC_RE = re.compile(r"\b(?:stop|turn off|end|switch off|kill)\b.*\b(?:music|song|playing|it)\b", re.I)
-PAUSE_MUSIC_RE = re.compile(r"\b(?:pause|hold|wait)\b.*\b(?:music|song|playing|it)\b|\bpause\b", re.I)
-RESUME_MUSIC_RE = re.compile(r"\b(?:resume|continue|unpause|play it again)\b.*\b(?:music|song|playing|it)\b|\bresume\b", re.I)
-VOL_UP_RE = re.compile(r"\b(?:louder|volume up|increase)\b", re.I)
-VOL_DOWN_RE = re.compile(r"\b(?:quieter|softer|volume down|decrease)\b", re.I)
-
 listener = None
 awake_until = 0.0
 
@@ -239,63 +232,6 @@ class Listener:
                 spec.commit(now - silence * fs)
             spec = None; preroll.clear(); audio, levels = [], []; in_speech, voiced_run, silence = False, 0, 0
 
-# --- MUSIC HANDLER ---
-def handle_music(text):
-    print(f"  [MUSIC DEBUG] Testing command: '{text}'")
-    p = momo_music.player
-    
-    if STOP_MUSIC_RE.search(text):
-        if p.is_active():
-            p.stop()
-            chat.say("Okay, music off.", "happy")
-            momo_brain.publish(momo_brain.TOPIC_HUD, "off", retain=True)
-        else:
-            chat.say("Nothing is playing right now.", "surprised")
-        return True
-        
-    if PAUSE_MUSIC_RE.search(text) and p.is_active():
-        p.pause()
-        chat.say("Paused.", "happy")
-        return True
-        
-    if RESUME_MUSIC_RE.search(text) and p.is_active():
-        p.resume()
-        chat.say("Back to the music!", "happy")
-        return True
-        
-    if VOL_UP_RE.search(text) and p.is_active():
-        v = p.change_volume(20)
-        chat.say("Louder!", "happy")
-        return True
-        
-    if VOL_DOWN_RE.search(text) and p.is_active():
-        v = p.change_volume(-20)
-        chat.say("Quieter.", "happy")
-        return True
-        
-    m = PLAY_RE.search(text)
-    if m:
-        q = m.group(1).strip()
-        print(f"  [MUSIC DEBUG] CAUGHT! Query: '{q}'")
-        chat.say("Okay, let me find that!", "happy")
-        
-        def play_job(query):
-            try:
-                path, title = momo_music.find_song(query)
-                momo_music.player.play(path, title)
-                print(f"  [MUSIC] Now playing: {title}")
-                # Tell screen to show music UI!
-                momo_brain.publish(momo_brain.TOPIC_HUD, f"music|♪ {title}", retain=True)
-                chat.say("Here it comes!", "love")
-            except Exception as e:
-                print("  [MUSIC ERROR]:", e)
-                chat.say("Sorry, I couldn't get that song right now.", "sad")
-                
-        threading.Thread(target=play_job, args=(q,), daemon=True).start()
-        return True
-    return False
-# -------------------
-
 def music_playing():
     p = momo_music.player
     return p.is_active() and not p.paused
@@ -343,18 +279,24 @@ def process(text, typed):
     awake_until = now + AWAKE_WINDOW_S
 
     clean = strip_name(text)
-    print(f"  [DEBUG] Sending to music check: '{clean}'")
-    
-    if handle_music(clean): return True
     chat.life.activity()
+    
+    # 1. Check for music commands FIRST
+    if chat.try_music_command(clean): return True
+    
+    # 2. Check for study/clock commands
     if chat.life.try_command(clean): return True
     
+    # 3. IF IT'S NOT A COMMAND, SEND TO AI
     try:
+        print("  [DEBUG] Sending to AI:", clean)
         momo_brain.ask_and_speak(clean, wait=False, context=chat.life.context())
     except Exception as e:
         print("Brain error:", e)
-        chat.say("Sorry, something went wrong while I was thinking.", "sad")
+        chat.say("Sorry, something went wrong.", "sad")
     return True
+
+    
 
 def typing_thread(inbox):
     while True:
